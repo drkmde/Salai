@@ -1,11 +1,11 @@
 import AppKit
 
-/// Draws and animates the menu bar icon: two overlapping squares.
+/// Draws and animates the menu bar icon: three stacked squares.
 ///
 /// - Normal: plain menu bar icon (white in a dark menu bar, black in a light one).
-/// - Working: the two squares cycle through red, green and blue.
-/// - Done: both go green with a tick, hold, then fade back to normal.
-/// - Failed: both go red, then settle to normal with a "!" beside them.
+/// - Working: the three squares cycle through red, green and blue.
+/// - Done: all go green with a tick, hold, then fade back to normal.
+/// - Failed: all go red, then settle to normal with a "!" beside them.
 @MainActor
 final class IconAnimator: NSObject {
     enum Base: Equatable {
@@ -93,11 +93,11 @@ final class IconAnimator: NSObject {
         let flashColor = named.usingColorSpace(.sRGB) ?? named
 
         if elapsed < holdTime {
-            show(Self.drawSquares(back: flashColor, front: flashColor, tick: flash == .success), template: false)
+            show(Self.drawSquares([flashColor], tick: flash == .success), template: false)
         } else if elapsed < holdTime + fadeTime {
             let fraction = CGFloat((elapsed - holdTime) / fadeTime)
             let color = flashColor.blended(withFraction: fraction, of: menuBarForeground) ?? menuBarForeground
-            show(Self.drawSquares(back: color, front: color, tick: flash == .success && fraction < 0.5), template: false)
+            show(Self.drawSquares([color], tick: flash == .success && fraction < 0.5), template: false)
         } else {
             self.flash = nil
             stopTimer()
@@ -108,10 +108,12 @@ final class IconAnimator: NSObject {
     private func drawWorking(at now: Date) {
         let t = now.timeIntervalSinceReferenceDate
         let hue = CGFloat((t / 1.8).truncatingRemainder(dividingBy: 1))
-        let back = NSColor(calibratedHue: hue, saturation: 0.85, brightness: 1, alpha: 1)
-        let front = NSColor(calibratedHue: (hue + 1.0 / 3.0).truncatingRemainder(dividingBy: 1),
-                            saturation: 0.85, brightness: 1, alpha: 1)
-        show(Self.drawSquares(back: back, front: front, tick: false), template: false)
+        // Red, green and blue, one per square, rotating through the spectrum.
+        let colors = (0..<3).map { i in
+            NSColor(calibratedHue: (hue + CGFloat(i) / 3).truncatingRemainder(dividingBy: 1),
+                    saturation: 0.9, brightness: 1, alpha: 1)
+        }
+        show(Self.drawSquares(colors, tick: false), template: false)
         button?.appearsDisabled = false
         button?.title = ""
         button?.imagePosition = .imageOnly
@@ -120,7 +122,7 @@ final class IconAnimator: NSObject {
     /// The resting icon for the current base state.
     private func render() {
         guard let button = button else { return }
-        show(Self.drawSquares(back: .black, front: .black, tick: false), template: true)
+        show(Self.drawSquares([.black], tick: false), template: true)
         switch base {
         case .normal:
             button.appearsDisabled = false
@@ -150,34 +152,32 @@ final class IconAnimator: NSObject {
 
     // MARK: Drawing
 
-    /// Back square outlined, front square solid with a small gap cut around it.
-    static func drawSquares(back: NSColor, front: NSColor, tick: Bool) -> NSImage {
-        let size = NSSize(width: 18, height: 16)
+    /// Three stacked squares (back, middle, front), each with a small gap cut around the one in front.
+    static func drawSquares(_ colors: [NSColor], tick: Bool) -> NSImage {
+        let size = NSSize(width: 20, height: 17)
         return NSImage(size: size, flipped: false) { _ in
-            let side: CGFloat = 9.5
-            let backRect = NSRect(x: 1.5, y: 5.0, width: side, height: side)
-            let frontRect = NSRect(x: 6.8, y: 0.6, width: side, height: side)
-
-            let backPath = NSBezierPath(roundedRect: backRect, xRadius: 2.2, yRadius: 2.2)
-            backPath.lineWidth = 1.6
-            back.setStroke()
-            backPath.stroke()
-
-            // Cut a gap around the front square so the two read as separate shapes.
-            NSGraphicsContext.current?.compositingOperation = .clear
-            NSBezierPath(roundedRect: frontRect.insetBy(dx: -1.3, dy: -1.3), xRadius: 3.2, yRadius: 3.2).fill()
-            NSGraphicsContext.current?.compositingOperation = .sourceOver
-
-            front.setFill()
-            NSBezierPath(roundedRect: frontRect, xRadius: 2.2, yRadius: 2.2).fill()
+            let side: CGFloat = 8.2
+            let rects = [NSRect(x: 1.5, y: 7.3, width: side, height: side),
+                         NSRect(x: 5.5, y: 3.9, width: side, height: side),
+                         NSRect(x: 9.5, y: 0.5, width: side, height: side)]
+            for (index, rect) in rects.enumerated() {
+                if index > 0 {
+                    NSGraphicsContext.current?.compositingOperation = .clear
+                    NSBezierPath(roundedRect: rect.insetBy(dx: -1.1, dy: -1.1), xRadius: 2.8, yRadius: 2.8).fill()
+                    NSGraphicsContext.current?.compositingOperation = .sourceOver
+                }
+                colors[min(index, colors.count - 1)].setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 1.8, yRadius: 1.8).fill()
+            }
 
             if tick {
                 // Tick cut out of the front square.
+                let front = rects[2]
                 let check = NSBezierPath()
-                check.move(to: NSPoint(x: frontRect.minX + 2.2, y: frontRect.minY + 4.9))
-                check.line(to: NSPoint(x: frontRect.minX + 4.2, y: frontRect.minY + 2.7))
-                check.line(to: NSPoint(x: frontRect.minX + 7.5, y: frontRect.minY + 7.0))
-                check.lineWidth = 1.5
+                check.move(to: NSPoint(x: front.minX + 1.8, y: front.minY + 4.3))
+                check.line(to: NSPoint(x: front.minX + 3.5, y: front.minY + 2.4))
+                check.line(to: NSPoint(x: front.minX + 6.5, y: front.minY + 6.1))
+                check.lineWidth = 1.4
                 check.lineCapStyle = .round
                 check.lineJoinStyle = .round
                 NSGraphicsContext.current?.compositingOperation = .clear

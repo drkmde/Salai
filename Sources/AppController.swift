@@ -46,7 +46,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         state.lastBackupAt = settings.lastBackupAt
         state.configured = settings.config != nil
         state.resolveRunning = ResolveDetector.isRunning()
-        Log.write("App started (v1.1.1). Resolve open: \(state.resolveRunning)")
+        Log.write("App started (v1.2). Resolve open: \(state.resolveRunning)")
         updateIcon()
 
         if settings.config == nil {

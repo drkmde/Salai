@@ -48,7 +48,7 @@ struct PanelView: View {
             switches
             footerButtons
             HStack {
-                Text("v1.1.1")
+                Text("v1.2")
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundColor(.white.opacity(0.3))
                 Spacer()
@@ -458,7 +458,7 @@ struct SpectrumSpinner: View {
     }
 }
 
-/// The two overlapping squares. Cycles through red, green and blue while working.
+/// The three stacked squares: red, green and blue. Rotates through the spectrum while working.
 struct SquaresLogo: View {
     let size: CGFloat
     let animating: Bool
@@ -466,26 +466,22 @@ struct SquaresLogo: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animating)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
-            let hue = (t / 1.8).truncatingRemainder(dividingBy: 1)
-            let back = animating ? Color(hue: hue, saturation: 0.85, brightness: 1) : Color.white.opacity(0.85)
-            let front = animating
-                ? Color(hue: (hue + 1.0 / 3.0).truncatingRemainder(dividingBy: 1), saturation: 0.85, brightness: 1)
-                : Color.white
-            let side = size * 0.62
-            let corner = size * 0.13
+            let base = animating ? (t / 1.8).truncatingRemainder(dividingBy: 1) : 0
+            let side = size * 0.5
+            let step = size * 0.25
+            let corner = size * 0.1
             ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: corner, style: .continuous)
-                    .stroke(back, lineWidth: size * 0.09)
-                    .frame(width: side, height: side)
-                    .offset(x: size * 0.04, y: size * 0.04)
-                RoundedRectangle(cornerRadius: corner, style: .continuous)
-                    .fill(front)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: corner, style: .continuous)
-                            .stroke(Color.black.opacity(0.85), lineWidth: size * 0.07)
-                    )
-                    .frame(width: side, height: side)
-                    .offset(x: size * 0.36, y: size * 0.36)
+                ForEach(0..<3, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: corner, style: .continuous)
+                        .fill(Color(hue: (base + Double(i) / 3).truncatingRemainder(dividingBy: 1),
+                                    saturation: 0.85, brightness: 1))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                                .stroke(Color.black.opacity(0.85), lineWidth: size * 0.06)
+                        )
+                        .frame(width: side, height: side)
+                        .offset(x: step * CGFloat(i), y: step * CGFloat(i))
+                }
             }
             .frame(width: size, height: size, alignment: .topLeading)
         }

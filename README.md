@@ -8,7 +8,7 @@ project library into a cloud-synced folder. Backups only happen while Resolve is
 1. Open **Terminal** and go to this folder:
    `cd ~/Downloads/Salai` (or wherever you unzipped it)
 2. Run: `./build.sh --install`
-3. Two overlapping squares appear in the menu bar and Settings opens.
+3. Three stacked squares appear in the menu bar and Settings opens.
 
 If it complains about the Xcode licence, run `sudo xcodebuild -license accept` once.
 If it says it can't find `xcrun` or the SDK, run `sudo xcode-select -s /Applications/Xcode.app`.
@@ -39,7 +39,7 @@ Each backup:
 Only folders containing the app's `.resolvebackup.json` marker are ever deleted.
 Anything else you put in the backup folder is never touched.
 
-## The menu bar panel (v1.1)
+## The menu bar panel
 
 Click the icon to open the panel:
 - **Status card** with a live countdown after Resolve quits, plus **Skip Timer, Start Now**
@@ -79,8 +79,8 @@ Salai was Leonardo da Vinci's apprentice, known for copying his master's style.
 
 | Icon | Meaning |
 |---|---|
-| Two squares | Up to date / waiting |
-| Squares cycling red, green, blue | Backing up |
+| Three squares | Up to date / waiting |
+| Squares cycling red, green and blue | Backing up |
 | Green with a tick, fading out | Backup finished |
 | Greyed out | Paused (Resolve open, or paused by you) |
 | Squares + ! | Last backup failed, see the menu |

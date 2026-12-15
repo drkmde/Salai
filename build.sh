@@ -6,7 +6,7 @@ set -euo pipefail
 
 APP_NAME="Salai"
 BUNDLE_ID="com.local.salai"
-VERSION="1.1.1"
+VERSION="1.2"
 
 cd "$(dirname "$0")"
 ARCH="$(uname -m)"
@@ -66,5 +66,5 @@ if [[ "${1:-}" == "--install" ]]; then
   rm -rf "/Applications/$APP_NAME.app"
   cp -R "$APP" /Applications/
   open "/Applications/$APP_NAME.app"
-  echo "Installed to /Applications and launched. Look for the two overlapping squares in the menu bar."
+  echo "Installed to /Applications and launched. Look for the three squares in the menu bar."
 fi
