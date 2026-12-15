@@ -32,7 +32,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             icon = IconAnimator(button: button)
         }
 
-        panel = MenuPanelController(content: PanelView(state: state, settings: settings, actions: makeActions()))
+        panel = MenuPanelController(content: PanelView(state: state, settings: settings, actions: makeActions()),
+                                    observing: [state.objectWillChange, settings.objectWillChange])
 
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(self, selector: #selector(appLaunched(_:)),
@@ -45,7 +46,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         state.lastBackupAt = settings.lastBackupAt
         state.configured = settings.config != nil
         state.resolveRunning = ResolveDetector.isRunning()
-        Log.write("App started (v1.1). Resolve open: \(state.resolveRunning)")
+        Log.write("App started (v1.1.1). Resolve open: \(state.resolveRunning)")
         updateIcon()
 
         if settings.config == nil {

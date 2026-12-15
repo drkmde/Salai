@@ -48,7 +48,7 @@ struct PanelView: View {
             switches
             footerButtons
             HStack {
-                Text("v1.1")
+                Text("v1.1.1")
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundColor(.white.opacity(0.3))
                 Spacer()
@@ -59,18 +59,8 @@ struct PanelView: View {
             }
         }
         .padding(16)
-        .frame(width: 320)
+        .frame(width: BubbleMetrics.width)
         .fixedSize(horizontal: false, vertical: true)
-        .background(
-            LinearGradient(colors: [Color(white: 0.17), Color(white: 0.035)],
-                           startPoint: .top, endPoint: .bottom)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
-        )
-        .environment(\.colorScheme, .dark)
     }
 
     private var showPrimaryButton: Bool {
@@ -201,6 +191,72 @@ struct PanelView: View {
             IconButton(icon: "gearshape", label: "Settings", action: actions.settings)
             IconButton(icon: "doc.text", label: "Log", action: actions.log)
         }
+    }
+}
+
+// MARK: - Speech bubble around the panel
+
+/// Where the bubble's arrow sits (set by the panel controller to point at the menu bar icon).
+@MainActor
+final class PanelLayout: ObservableObject {
+    @Published var arrowX: CGFloat = BubbleMetrics.width / 2
+}
+
+/// Wraps the panel content in a black-gradient speech bubble with an arrow at the top.
+struct PanelContainer: View {
+    @ObservedObject var layout: PanelLayout
+    let content: PanelView
+
+    var body: some View {
+        content
+            .padding(.top, BubbleMetrics.arrowHeight)
+            .background(
+                PanelBubble(arrowX: layout.arrowX)
+                    .fill(LinearGradient(colors: [Color(white: 0.18), Color(white: 0.035)],
+                                         startPoint: .top, endPoint: .bottom))
+            )
+            .clipShape(PanelBubble(arrowX: layout.arrowX))
+            .overlay(
+                PanelBubble(arrowX: layout.arrowX - 0.5)
+                    .stroke(Color.white.opacity(0.13), lineWidth: 1)
+                    .padding(0.5)
+            )
+            .environment(\.colorScheme, .dark)
+    }
+}
+
+/// Plain constants (kept out of the View types so they can be used anywhere).
+enum BubbleMetrics {
+    static let width: CGFloat = 320
+    static let arrowHeight: CGFloat = 11
+    static let arrowWidth: CGFloat = 24
+    static let radius: CGFloat = 16
+}
+
+struct PanelBubble: Shape {
+    var arrowX: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let r = BubbleMetrics.radius
+        let half = BubbleMetrics.arrowWidth / 2
+        let top = rect.minY + BubbleMetrics.arrowHeight
+        let bottom = rect.maxY
+        let left = rect.minX
+        let right = rect.maxX
+        let x = min(max(rect.minX + arrowX, left + r + half), right - r - half)
+
+        var p = Path()
+        p.move(to: CGPoint(x: left + r, y: top))
+        p.addLine(to: CGPoint(x: x - half, y: top))
+        // Arrow with a slightly rounded tip
+        p.addArc(tangent1End: CGPoint(x: x, y: rect.minY), tangent2End: CGPoint(x: x + half, y: top), radius: 3)
+        p.addLine(to: CGPoint(x: x + half, y: top))
+        p.addArc(tangent1End: CGPoint(x: right, y: top), tangent2End: CGPoint(x: right, y: bottom), radius: r)
+        p.addArc(tangent1End: CGPoint(x: right, y: bottom), tangent2End: CGPoint(x: left, y: bottom), radius: r)
+        p.addArc(tangent1End: CGPoint(x: left, y: bottom), tangent2End: CGPoint(x: left, y: top), radius: r)
+        p.addArc(tangent1End: CGPoint(x: left, y: top), tangent2End: CGPoint(x: left + r, y: top), radius: r)
+        p.closeSubpath()
+        return p
     }
 }
 
