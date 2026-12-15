@@ -30,6 +30,15 @@ struct SettingsView: View {
 
             Stepper("Keep the last \(settings.keepCount) backups", value: $settings.keepCount, in: 1...200)
 
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("MD5 checksums", isOn: $settings.useMD5)
+                    .toggleStyle(.switch)
+                Text("Every backup is always verified file-by-file with SHA-256. Switching this on also checks each file with MD5 and writes a standard checksums.md5 file into each backup, which other tools (md5sum, DIT offload software) can check later. It takes slightly longer.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Picker("Notify me", selection: $settings.notifyMode) {
                 ForEach(NotifyMode.allCases) { mode in
                     Text(mode.label).tag(mode)
@@ -43,6 +52,7 @@ struct SettingsView: View {
                     get: { launchAtLogin },
                     set: { setLaunchAtLogin($0) }
                 ))
+                .toggleStyle(.switch)
                 if let loginError = loginError {
                     Text("Couldn't change this: \(loginError). Move the app to the Applications folder and try again.")
                         .font(.caption)

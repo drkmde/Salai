@@ -39,6 +39,25 @@ Each backup:
 Only folders containing the app's `.resolvebackup.json` marker are ever deleted.
 Anything else you put in the backup folder is never touched.
 
+## The menu bar panel (v1.1)
+
+Click the icon to open the panel:
+- **Status card** with a live countdown after Resolve quits, plus **Skip Timer, Start Now**
+- **Back Up Now**: always makes a fresh backup
+- **Big switches**: Automatic backups on/off, MD5 checksums on/off
+- Restore, Backups folder, Settings, Log
+
+Click anywhere else or press Esc to close it.
+
+## MD5 checksums (optional, off by default)
+
+Every backup is always verified with SHA-256. With MD5 switched on, each file is also
+checked with MD5, and a standard `checksums.md5` file is written into the backup.
+You can check that file with other tools, e.g. `md5sum -c checksums.md5`
+(md5sum comes with Homebrew's `coreutils`) or DIT offload software.
+
+To re-check a backup at any time: **Restore → pick a backup → Verify**.
+
 ## Restore
 
 Menu → **Restore a Backup…** → pick one → choose a local folder.
@@ -61,7 +80,8 @@ Salai was Leonardo da Vinci's apprentice, known for copying his master's style.
 | Icon | Meaning |
 |---|---|
 | Two squares | Up to date / waiting |
-| Dashed squares | Backing up |
+| Squares cycling red, green, blue | Backing up |
+| Green with a tick, fading out | Backup finished |
 | Greyed out | Paused (Resolve open, or paused by you) |
 | Squares + ! | Last backup failed, see the menu |
 | Squares + ? | Not set up |

@@ -3,24 +3,20 @@ import SwiftUI
 import UserNotifications
 
 @MainActor
-final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Wait after Resolve quits before backing up, so everything is flushed to disk.
     static let graceSeconds: TimeInterval = 30
 
     private var settings: AppSettings { AppSettings.shared }
+    private let state = AppState()
     private let engine = BackupEngine()
     private let workQueue = DispatchQueue(label: "salai.work", qos: .utility)
 
     private var statusItem: NSStatusItem!
-    private let menu = NSMenu()
+    private var icon: IconAnimator!
+    private var panel: MenuPanelController!
 
-    private var resolveRunning = false
-    private var isBackingUp = false
     private var pendingGeneration = 0
-    private var pendingFireDate: Date?
-    private var lastCheckAt: Date?
-    private var lastMessage: String?
-    private var lastError: String?
 
     private var settingsWindow: NSWindow?
     private var restoreWindow: NSWindow?
@@ -29,9 +25,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        menu.autoenablesItems = false
-        menu.delegate = self
-        statusItem.menu = menu
+        if let button = statusItem.button {
+            button.target = self
+            button.action = #selector(statusItemClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            icon = IconAnimator(button: button)
+        }
+
+        panel = MenuPanelController(content: PanelView(state: state, settings: settings, actions: makeActions()))
 
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(self, selector: #selector(appLaunched(_:)),
@@ -41,16 +42,35 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
 
-        resolveRunning = ResolveDetector.isRunning()
-        Log.write("App started. Resolve open: \(resolveRunning)")
+        state.lastBackupAt = settings.lastBackupAt
+        state.configured = settings.config != nil
+        state.resolveRunning = ResolveDetector.isRunning()
+        Log.write("App started (v1.1). Resolve open: \(state.resolveRunning)")
         updateIcon()
 
         if settings.config == nil {
             showSettings()
-        } else if !resolveRunning {
+        } else if !state.resolveRunning {
             // Catch-up check: covers Resolve having been closed while this app wasn't running.
-            scheduleAutomaticBackup(after: 10, reason: "app started")
+            scheduleAutomaticBackup(after: 10, afterResolve: false, reason: "app started")
         }
+    }
+
+    private func makeActions() -> PanelActions {
+        PanelActions(
+            backUpNow: { [weak self] in self?.backUpNow() },
+            startNow: { [weak self] in self?.skipTimer() },
+            setAutomatic: { [weak self] on in self?.setAutomatic(on) },
+            restore: { [weak self] in self?.openRestore() },
+            openFolder: { [weak self] in self?.openBackupFolder() },
+            settings: { [weak self] in self?.showSettings() },
+            log: { [weak self] in self?.viewLog() },
+            quit: { NSApp.terminate(nil) }
+        )
+    }
+
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        panel.toggle(from: sender)
     }
 
     // MARK: Resolve open / close
@@ -59,7 +79,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               ResolveDetector.isResolve(app) else { return }
         Log.write("Resolve opened (\(app.bundleIdentifier ?? "unknown id"))")
-        resolveRunning = true
+        state.resolveRunning = true
         cancelPending()
         updateIcon()
     }
@@ -68,23 +88,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               ResolveDetector.isResolve(app) else { return }
         Log.write("Resolve closed")
-        resolveRunning = ResolveDetector.isRunning()
-        if !resolveRunning {
-            scheduleAutomaticBackup(after: Self.graceSeconds, reason: "Resolve closed")
+        state.resolveRunning = ResolveDetector.isRunning()
+        if !state.resolveRunning {
+            scheduleAutomaticBackup(after: Self.graceSeconds, afterResolve: true, reason: "Resolve closed")
         }
         updateIcon()
     }
 
     // MARK: Scheduling
 
-    private func scheduleAutomaticBackup(after seconds: TimeInterval, reason: String) {
+    private func scheduleAutomaticBackup(after seconds: TimeInterval, afterResolve: Bool, reason: String) {
         pendingGeneration += 1
         let generation = pendingGeneration
-        pendingFireDate = Date().addingTimeInterval(seconds)
+        state.pendingDuration = seconds
+        state.pendingAfterResolve = afterResolve
+        state.pendingFireDate = Date().addingTimeInterval(seconds)
         Log.write("Backup check scheduled in \(Int(seconds))s (\(reason))")
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             guard let self = self, self.pendingGeneration == generation else { return }
-            self.pendingFireDate = nil
+            self.state.pendingFireDate = nil
             if self.settings.paused {
                 Log.write("Automatic backup skipped: paused")
                 self.updateIcon()
@@ -97,37 +119,57 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 
     private func cancelPending() {
         pendingGeneration += 1
-        pendingFireDate = nil
+        state.pendingFireDate = nil
+    }
+
+    /// "Skip Timer, Start Now": does exactly what the timer would have done, just now.
+    private func skipTimer() {
+        guard state.pendingFireDate != nil else { return }
+        Log.write("Timer skipped")
+        cancelPending()
+        startBackup(force: false, manual: true)
     }
 
     // MARK: Backup
 
+    private func backUpNow() {
+        startBackup(force: true, manual: true)
+    }
+
     private func startBackup(force: Bool, manual: Bool) {
-        guard !isBackingUp else { return }
+        guard !state.isBackingUp else { return }
         guard let cfg = settings.config else {
             if manual { showSettings() }
             return
         }
 
-        resolveRunning = ResolveDetector.isRunning()
-        if resolveRunning {
+        state.resolveRunning = ResolveDetector.isRunning()
+        if state.resolveRunning {
             if manual {
+                panel.hide()
                 showAlert("DaVinci Resolve is open",
-                          "Close Resolve first. Copying the library while Resolve is using it can produce a broken backup.")
+                          "Quit Resolve first. Copying the library while Resolve is using it can produce a broken backup.")
             }
             updateIcon()
             return
         }
 
         cancelPending()
-        isBackingUp = true
+        state.isBackingUp = true
+        state.phase = .checking
+        icon.setWorking(true)
         updateIcon()
-        Log.write(manual ? "Manual backup started" : "Automatic check started")
+        Log.write(force ? "Manual backup started" : "Backup check started")
 
         let engine = self.engine
+        let state = self.state
         workQueue.async {
             let result = Result<BackupOutcome, Error>(catching: {
-                try engine.run(cfg, force: force, resolveRunning: { ResolveDetector.isRunning() })
+                try engine.run(cfg, force: force,
+                               resolveRunning: { ResolveDetector.isRunning() },
+                               phase: { phase in
+                                   DispatchQueue.main.async { state.phase = phase }
+                               })
             })
             DispatchQueue.main.async { [weak self] in
                 self?.finishBackup(result, manual: manual)
@@ -136,195 +178,97 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     }
 
     private func finishBackup(_ result: Result<BackupOutcome, Error>, manual: Bool) {
-        isBackingUp = false
-        lastCheckAt = Date()
+        state.isBackingUp = false
+        state.phase = nil
 
         switch result {
         case .success(.created(let info, let deleted)):
             settings.lastBackupAt = info.marker.createdAt
-            lastError = nil
-            lastMessage = deleted > 0 ? "Removed \(deleted) old backup(s)" : nil
+            state.lastBackupAt = info.marker.createdAt
+            state.lastError = nil
+            state.lastMessage = deleted > 0 ? "Saved \(info.name), removed \(deleted) old" : "Saved \(info.name)"
+            icon.finish(success: true)
             if settings.notifyMode == .all {
                 notify("Backup complete", info.name)
             }
         case .success(.noChanges):
-            lastError = nil
-            lastMessage = "Up to date. Nothing has changed."
+            state.lastError = nil
+            state.lastMessage = "Checked just now. Nothing has changed."
+            icon.finish(success: true)
         case .success(.skippedResolveOpen):
-            lastMessage = "Skipped: Resolve was opened"
+            state.lastMessage = "Skipped: Resolve was opened"
             Log.write("Backup skipped: Resolve open")
+            icon.setWorking(false)
         case .failure(let error):
             let text = error.localizedDescription
-            lastError = text
-            lastMessage = nil
+            state.lastError = text
+            state.lastMessage = nil
             Log.write("Backup FAILED: \(text)")
+            icon.finish(success: false)
             if settings.notifyMode != .none {
                 notify("Backup failed", text)
             }
             if manual {
+                panel.hide()
                 showAlert("Backup failed", text)
             }
         }
         updateIcon()
     }
 
-    // MARK: Menu
+    // MARK: Icon
 
-    func menuWillOpen(_ menu: NSMenu) {
-        rebuildMenu()
-    }
-
-    private func rebuildMenu() {
-        menu.removeAllItems()
-
-        for line in statusLines() {
-            let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
-            item.isEnabled = false
-            menu.addItem(item)
-        }
-        menu.addItem(.separator())
-
-        let configured = settings.config != nil
-        let backupTitle = resolveRunning ? "Back Up Now (close Resolve first)" : "Back Up Now"
-        addItem(backupTitle, #selector(backUpNow), key: "b",
-                enabled: configured && !resolveRunning && !isBackingUp)
-        addItem("Restore a Backup…", #selector(openRestore), enabled: configured)
-        addItem("Open Backup Folder", #selector(openBackupFolder), enabled: configured)
-        menu.addItem(.separator())
-
-        let pause = addItem("Pause Automatic Backups", #selector(togglePause))
-        pause.state = settings.paused ? .on : .off
-        addItem("Settings…", #selector(openSettings), key: ",")
-        addItem("View Log", #selector(viewLog))
-        menu.addItem(.separator())
-        addItem("Quit", #selector(quit), key: "q")
-    }
-
-    @discardableResult
-    private func addItem(_ title: String, _ action: Selector, key: String = "", enabled: Bool = true) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        item.target = self
-        item.isEnabled = enabled
-        menu.addItem(item)
-        return item
-    }
-
-    private func statusLines() -> [String] {
-        guard settings.config != nil else { return ["Not set up yet. Open Settings."] }
-        var lines: [String] = []
-
-        if isBackingUp {
-            lines.append("Backing up…")
-        } else if resolveRunning {
-            lines.append("Resolve is open. Backups paused.")
-        } else if let fire = pendingFireDate {
-            lines.append("Backing up in \(max(0, Int(fire.timeIntervalSinceNow)))s…")
-        } else if settings.paused {
-            lines.append("Automatic backups paused")
-        }
-
-        if let error = lastError {
-            let short = error.count > 70 ? String(error.prefix(70)) + "…" : error
-            lines.append("⚠︎ Last attempt failed: \(short)")
-        }
-
-        if let last = settings.lastBackupAt {
-            lines.append("Last backup: \(friendly(last))")
-        } else {
-            lines.append("No backups yet")
-        }
-
-        if let message = lastMessage, lastError == nil {
-            lines.append(message)
-        }
-        return lines
-    }
-
-    private func friendly(_ date: Date) -> String {
-        let absolute = DateFormatter()
-        absolute.dateStyle = .medium
-        absolute.timeStyle = .short
-        absolute.doesRelativeDateFormatting = true
-        let relative = RelativeDateTimeFormatter()
-        relative.unitsStyle = .short
-        return "\(absolute.string(from: date)) (\(relative.localizedString(for: date, relativeTo: Date())))"
-    }
-
-    /// The icon is always two overlapping squares (a copy of a copy).
-    /// State shows as: dashed while copying, greyed while paused, "!" / "?" beside it for problems.
     private func updateIcon() {
-        var symbol = "square.on.square"
-        var badge = ""
-        var dimmed = false
+        state.configured = settings.config != nil
+
         let tooltip: String
-        if settings.config == nil {
-            badge = "?"; tooltip = "Salai: not set up"
-        } else if isBackingUp {
-            symbol = "square.on.square.dashed"; tooltip = "Salai: backing up…"
-        } else if lastError != nil {
-            badge = "!"; tooltip = "Salai: last backup failed"
-        } else if resolveRunning {
-            dimmed = true; tooltip = "Salai: Resolve is open, backups paused"
+        let base: IconAnimator.Base
+        if !state.configured {
+            base = .badge("?"); tooltip = "Salai: not set up"
+        } else if state.isBackingUp {
+            base = .normal; tooltip = "Salai: backing up…"
+        } else if state.lastError != nil {
+            base = .badge("!"); tooltip = "Salai: last backup failed"
+        } else if state.resolveRunning {
+            base = .dimmed; tooltip = "Salai: Resolve is open, backups paused"
         } else if settings.paused {
-            dimmed = true; tooltip = "Salai: automatic backups paused"
-        } else if pendingFireDate != nil {
-            tooltip = "Salai: backup starting soon"
+            base = .dimmed; tooltip = "Salai: automatic backups off"
+        } else if state.pendingFireDate != nil {
+            base = .normal; tooltip = "Salai: backup starting soon"
         } else {
-            tooltip = "Salai: up to date"
+            base = .normal; tooltip = "Salai: up to date"
         }
-
-        guard let button = statusItem?.button else { return }
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
-            ?? NSImage(systemSymbolName: "square.on.square", accessibilityDescription: tooltip)
-        if let image = image {
-            image.isTemplate = true
-            button.image = image
-            button.imagePosition = badge.isEmpty ? .imageOnly : .imageLeading
-            button.title = badge
-        } else {
-            button.image = nil
-            button.title = "S" + badge
-        }
-        button.appearsDisabled = dimmed
-        button.toolTip = tooltip
+        icon?.setBase(base)
+        statusItem.button?.toolTip = tooltip
     }
 
-    // MARK: Menu actions
+    // MARK: Actions
 
-    @objc private func backUpNow() {
-        startBackup(force: true, manual: true)
-    }
-
-    @objc private func togglePause() {
-        settings.paused.toggle()
-        Log.write(settings.paused ? "Automatic backups paused" : "Automatic backups resumed")
-        if !settings.paused && !resolveRunning {
-            scheduleAutomaticBackup(after: 5, reason: "resumed")
+    private func setAutomatic(_ on: Bool) {
+        settings.paused = !on
+        Log.write(on ? "Automatic backups on" : "Automatic backups off")
+        if on && !state.resolveRunning && !state.isBackingUp {
+            scheduleAutomaticBackup(after: 5, afterResolve: false, reason: "automatic backups switched on")
         }
         updateIcon()
     }
 
-    @objc private func openBackupFolder() {
+    private func openBackupFolder() {
         guard let cfg = settings.config else { return }
+        panel.hide()
         NSWorkspace.shared.open(cfg.destination)
     }
 
-    @objc private func viewLog() {
+    private func viewLog() {
+        panel.hide()
         if !FileManager.default.fileExists(atPath: Log.url.path) {
             Log.write("Log created")
         }
         NSWorkspace.shared.open(Log.url)
     }
 
-    @objc private func quit() {
-        NSApp.terminate(nil)
-    }
-
-    @objc private func openSettings() {
-        showSettings()
-    }
-
     private func showSettings() {
+        panel?.hide()
         if settingsWindow == nil {
             let window = makeWindow(title: "Salai Settings", view: SettingsView(settings: settings))
             window.delegate = self
@@ -333,8 +277,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         present(settingsWindow!)
     }
 
-    @objc private func openRestore() {
+    private func openRestore() {
         guard let cfg = settings.config else { showSettings(); return }
+        panel.hide()
         restoreWindow?.close()
         let model = RestoreModel(engine: engine, destination: cfg.destination)
         let window = makeWindow(title: "Restore a Backup", view: RestoreView(model: model))
@@ -347,8 +292,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         guard (notification.object as? NSWindow) === settingsWindow else { return }
         updateIcon()
         // After setup or changes, run a check (it does nothing if nothing changed).
-        if settings.config != nil && !resolveRunning && !isBackingUp {
-            scheduleAutomaticBackup(after: 3, reason: "settings closed")
+        if settings.config != nil && !state.resolveRunning && !state.isBackingUp {
+            scheduleAutomaticBackup(after: 3, afterResolve: false, reason: "settings closed")
         }
     }
 

@@ -35,6 +35,33 @@ final class RestoreModel: ObservableObject {
         }
     }
 
+    func verifySelected() {
+        guard let backup = selected else { return }
+        busy = true
+        message = "Verifying \(backup.name)…"
+        let engine = self.engine
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result<VerifyReport, Error>(catching: { try engine.verify(backup) })
+            DispatchQueue.main.async {
+                self.busy = false
+                switch result {
+                case .success(let report):
+                    let method = report.usedMD5 ? "SHA-256 + MD5" : "SHA-256"
+                    if report.ok {
+                        self.message = "✓ \(backup.name): all \(report.fileCount) files match (\(method))."
+                    } else {
+                        let shown = report.problems.prefix(6).joined(separator: "\n")
+                        let more = report.problems.count > 6 ? "\n…and \(report.problems.count - 6) more (see log)" : ""
+                        self.message = "⚠︎ \(backup.name): \(report.problems.count) problem(s)\n\(shown)\(more)"
+                        for problem in report.problems { Log.write("  \(problem)") }
+                    }
+                case .failure(let error):
+                    self.message = "Couldn't verify: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
     func restoreSelected() {
         guard let backup = selected else { return }
         guard let folder = FolderPicker.pick(
@@ -79,7 +106,7 @@ struct RestoreView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Pick a backup, then choose a local folder to copy it into. Your current library and your backups are not changed.")
+            Text("Pick a backup, then choose a local folder to copy it into. Your current library and your backups are not changed. Verify re-checks a backup against the checksums recorded when it was made.")
                 .fixedSize(horizontal: false, vertical: true)
 
             if model.loading {
@@ -93,6 +120,13 @@ struct RestoreView: View {
                 List(model.backups, selection: $model.selectedID) { backup in
                     HStack {
                         Text(backup.name).font(.system(.body, design: .monospaced))
+                        if backup.hasMD5 {
+                            Text("MD5")
+                                .font(.system(size: 9, weight: .semibold))
+                                .padding(.horizontal, 4).padding(.vertical, 1)
+                                .background(RoundedRectangle(cornerRadius: 3).stroke(Color.secondary))
+                                .foregroundColor(.secondary)
+                        }
                         Spacer()
                         Text(ByteCountFormatter.string(fromByteCount: backup.marker.totalBytes, countStyle: .file))
                             .foregroundColor(.secondary)
@@ -116,6 +150,9 @@ struct RestoreView: View {
             HStack {
                 if model.busy { ProgressView().controlSize(.small) }
                 Spacer()
+                Button("Verify") { model.verifySelected() }
+                    .disabled(model.selected == nil || model.busy)
+                    .help("Re-read every file in this backup and check it against the checksums recorded when it was made")
                 Button("Restore To…") { model.restoreSelected() }
                     .disabled(model.selected == nil || model.busy)
                     .keyboardShortcut(.defaultAction)

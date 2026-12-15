@@ -8,6 +8,7 @@ struct FileEntry: Codable, Equatable {
     let size: Int64
     let modified: Double  // seconds since 1970
     let sha256: String
+    let md5: String?      // only when the MD5 checksum option is on
 }
 
 /// Written into every backup folder. Its presence is how the app knows a folder
@@ -26,12 +27,27 @@ struct BackupInfo: Identifiable {
     let marker: BackupMarker
     var id: String { url.path }
     var name: String { url.lastPathComponent }
+    var hasMD5: Bool { marker.files.contains { $0.md5 != nil } }
 }
 
 enum BackupOutcome {
     case created(BackupInfo, deleted: Int)
     case noChanges
     case skippedResolveOpen
+}
+
+enum BackupPhase: String {
+    case checking = "Checking for changes…"
+    case copying = "Copying library…"
+    case verifying = "Verifying copy…"
+    case finishing = "Finishing up…"
+}
+
+struct VerifyReport {
+    let fileCount: Int
+    let usedMD5: Bool
+    let problems: [String]
+    var ok: Bool { problems.isEmpty }
 }
 
 enum BackupError: LocalizedError {
@@ -70,6 +86,7 @@ enum BackupError: LocalizedError {
 final class BackupEngine {
     static let markerAppID = "ResolveBackup"   // never change: identifies our folders (kept from the old working name)
     static let markerName = ".resolvebackup.json"
+    static let checksumName = "checksums.md5"
     static let tempPrefix = ".resolvebackup-inprogress-"
     static let latestSuffix = "_LATEST"
 
@@ -79,13 +96,17 @@ final class BackupEngine {
 
     /// - force: make a copy even if nothing has changed (Back Up Now).
     /// - resolveRunning: checked before and after copying.
-    func run(_ cfg: BackupConfig, force: Bool, resolveRunning: () -> Bool) throws -> BackupOutcome {
+    /// - phase: called (on this background thread) as the backup moves through its stages.
+    func run(_ cfg: BackupConfig, force: Bool,
+             resolveRunning: () -> Bool,
+             phase: (BackupPhase) -> Void) throws -> BackupOutcome {
         let source = cfg.source.standardizedFileURL
         let dest = cfg.destination.standardizedFileURL
         try validate(source: source, dest: dest)
 
         if resolveRunning() { return .skippedResolveOpen }
 
+        phase(.checking)
         cleanupTempFolders(in: dest)
 
         let existing = listBackups(in: dest)
@@ -93,7 +114,7 @@ final class BackupEngine {
         var previous: [String: FileEntry] = [:]
         for entry in latest?.marker.files ?? [] { previous[entry.path] = entry }
 
-        let entries = try scan(source, previous: previous)
+        let entries = try scan(source, previous: previous, md5: cfg.useMD5)
 
         if !force, let latest = latest, Self.sameContent(entries, latest.marker.files) {
             Log.write("No changes since \(latest.name)")
@@ -108,6 +129,7 @@ final class BackupEngine {
         let temp = dest.appendingPathComponent(Self.tempPrefix + stamp + "-" + String(UUID().uuidString.prefix(6)))
 
         do {
+            phase(.copying)
             Log.write("Copying library to \(temp.lastPathComponent)")
             try fm.copyItem(at: source, to: temp)
 
@@ -117,14 +139,22 @@ final class BackupEngine {
                 return .skippedResolveOpen
             }
 
-            // Verify: every file in the copy must match the original byte-for-byte (by hash).
-            let copied = try scan(temp, previous: [:])
+            // Verify: read every copied file back and compare hashes with the original.
+            // SHA-256 always; MD5 as well when the option is on.
+            phase(.verifying)
+            let copied = try scan(temp, previous: [:], md5: cfg.useMD5)
             if !Self.sameContent(copied, entries) {
-                let recheck = try scan(source, previous: [:])
+                let recheck = try scan(source, previous: [:], md5: cfg.useMD5)
                 if !Self.sameContent(recheck, entries) { throw BackupError.libraryChangedDuringCopy }
                 throw BackupError.verificationFailed
             }
+            Log.write("Verified \(entries.count) files (SHA-256\(cfg.useMD5 ? " + MD5" : ""))")
 
+            phase(.finishing)
+            if cfg.useMD5 {
+                try Self.checksumFileText(entries).write(to: temp.appendingPathComponent(Self.checksumName),
+                                                          atomically: true, encoding: .utf8)
+            }
             let marker = BackupMarker(app: Self.markerAppID, formatVersion: 1, createdAt: now,
                                       sourcePath: source.path, totalBytes: totalBytes, files: entries)
             try Self.encoder().encode(marker).write(to: temp.appendingPathComponent(Self.markerName), options: .atomic)
@@ -162,6 +192,35 @@ final class BackupEngine {
         }
     }
 
+    // MARK: Verify an existing backup
+
+    /// Re-reads every file in a backup and compares it with the hashes recorded when it was made.
+    /// Catches anything that has changed or gone missing since (e.g. a sync problem).
+    func verify(_ backup: BackupInfo) throws -> VerifyReport {
+        let useMD5 = backup.hasMD5
+        let current = try scan(backup.url, previous: [:], md5: useMD5)
+        var byPath: [String: FileEntry] = [:]
+        for entry in current { byPath[entry.path] = entry }
+
+        var problems: [String] = []
+        for expected in backup.marker.files {
+            guard let found = byPath.removeValue(forKey: expected.path) else {
+                problems.append("Missing: \(expected.path)")
+                continue
+            }
+            if found.size != expected.size || found.sha256 != expected.sha256 {
+                problems.append("Changed: \(expected.path)")
+            } else if let a = expected.md5, let b = found.md5, a != b {
+                problems.append("MD5 mismatch: \(expected.path)")
+            }
+        }
+        for extra in byPath.keys.sorted() {
+            problems.append("Unexpected file: \(extra)")
+        }
+        Log.write("Verified \(backup.name): \(problems.isEmpty ? "OK" : "\(problems.count) problem(s)")")
+        return VerifyReport(fileCount: backup.marker.files.count, usedMD5: useMD5, problems: problems)
+    }
+
     // MARK: Restore
 
     /// Copies a backup into `folder` as a new library folder. Never overwrites anything.
@@ -181,6 +240,7 @@ final class BackupEngine {
         Log.write("Restoring \(backup.name) to \(target.path)")
         try fm.copyItem(at: backup.url, to: target)
         try? fm.removeItem(at: target.appendingPathComponent(Self.markerName))
+        try? fm.removeItem(at: target.appendingPathComponent(Self.checksumName))
         Log.write("Restore finished")
         return target
     }
@@ -249,9 +309,9 @@ final class BackupEngine {
         return dest.appendingPathComponent(base + Self.latestSuffix)
     }
 
-    /// Lists every file with size, date and SHA-256. Reuses the previous hash when
-    /// size and date are unchanged, so routine checks are fast.
-    func scan(_ root: URL, previous: [String: FileEntry]) throws -> [FileEntry] {
+    /// Lists every file with size, date and SHA-256 (plus MD5 if asked). Reuses the previous
+    /// hashes when size and date are unchanged, so routine checks are fast.
+    func scan(_ root: URL, previous: [String: FileEntry], md5: Bool) throws -> [FileEntry] {
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
         guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: keys,
                                              options: [.producesRelativePathURLs], errorHandler: nil) else {
@@ -259,49 +319,71 @@ final class BackupEngine {
         }
         var result: [FileEntry] = []
         for case let url as URL in enumerator {
-            let name = url.lastPathComponent
-            if name == ".DS_Store" || name == Self.markerName { continue }
+            let relative = url.relativePath
+            if url.lastPathComponent == ".DS_Store" || relative == Self.markerName || relative == Self.checksumName {
+                continue
+            }
             let values = try url.resourceValues(forKeys: Set(keys))
             guard values.isRegularFile == true else { continue }
 
-            let relative = url.relativePath
             let size = Int64(values.fileSize ?? 0)
             let modified = values.contentModificationDate?.timeIntervalSince1970 ?? 0
 
-            let hash: String
-            if let prev = previous[relative], prev.size == size, prev.modified == modified {
-                hash = prev.sha256
+            let sha: String
+            let md5Value: String?
+            if let prev = previous[relative], prev.size == size, prev.modified == modified,
+               !md5 || prev.md5 != nil {
+                sha = prev.sha256
+                md5Value = md5 ? prev.md5 : nil
             } else {
-                hash = try Self.sha256(of: url)
+                let hashes = try Self.hashes(of: url, md5: md5)
+                sha = hashes.sha256
+                md5Value = hashes.md5
             }
-            result.append(FileEntry(path: relative, size: size, modified: modified, sha256: hash))
+            result.append(FileEntry(path: relative, size: size, modified: modified, sha256: sha, md5: md5Value))
         }
         return result.sorted { $0.path < $1.path }
     }
 
-    /// Same files with the same contents (dates ignored).
+    /// Same files with the same contents (dates ignored). MD5 is compared when both sides have it.
     static func sameContent(_ a: [FileEntry], _ b: [FileEntry]) -> Bool {
         guard a.count == b.count else { return false }
         let sa = a.sorted { $0.path < $1.path }
         let sb = b.sorted { $0.path < $1.path }
-        for (x, y) in zip(sa, sb) where x.path != y.path || x.size != y.size || x.sha256 != y.sha256 {
-            return false
+        for (x, y) in zip(sa, sb) {
+            if x.path != y.path || x.size != y.size || x.sha256 != y.sha256 { return false }
+            if let m1 = x.md5, let m2 = y.md5, m1 != m2 { return false }
         }
         return true
     }
 
-    static func sha256(of url: URL) throws -> String {
+    /// Reads the file once and feeds both hashers.
+    static func hashes(of url: URL, md5: Bool) throws -> (sha256: String, md5: String?) {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        var hasher = SHA256()
+        var sha = SHA256()
+        var md = Insecure.MD5()
         while true {
             let chunk: Data = try autoreleasepool {
                 try handle.read(upToCount: 4 * 1024 * 1024) ?? Data()
             }
             if chunk.isEmpty { break }
-            hasher.update(data: chunk)
+            sha.update(data: chunk)
+            if md5 { md.update(data: chunk) }
         }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        let shaHex = sha.finalize().map { String(format: "%02x", $0) }.joined()
+        let mdHex = md5 ? md.finalize().map { String(format: "%02x", $0) }.joined() : nil
+        return (shaHex, mdHex)
+    }
+
+    /// Standard md5sum format ("<hash>  <path>"), so it can be checked with other tools:
+    ///   cd <backup folder> && md5sum -c checksums.md5
+    static func checksumFileText(_ entries: [FileEntry]) -> String {
+        var text = ""
+        for entry in entries {
+            if let m = entry.md5 { text += "\(m)  \(entry.path)\n" }
+        }
+        return text
     }
 
     static func stamp(_ date: Date) -> String {

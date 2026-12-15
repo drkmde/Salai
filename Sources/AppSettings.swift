@@ -4,6 +4,7 @@ struct BackupConfig {
     let source: URL
     let destination: URL
     let keepCount: Int
+    let useMD5: Bool
 }
 
 enum NotifyMode: String, CaseIterable, Identifiable {
@@ -28,6 +29,7 @@ final class AppSettings: ObservableObject {
     @Published var keepCount: Int { didSet { defaults.set(keepCount, forKey: "keepCount") } }
     @Published var notifyMode: NotifyMode { didSet { defaults.set(notifyMode.rawValue, forKey: "notifyMode") } }
     @Published var paused: Bool { didSet { defaults.set(paused, forKey: "paused") } }
+    @Published var useMD5: Bool { didSet { defaults.set(useMD5, forKey: "useMD5") } }
 
     private init() {
         Self.migrateFromOldName(into: defaults)
@@ -37,6 +39,7 @@ final class AppSettings: ObservableObject {
         keepCount = keep > 0 ? keep : 20
         notifyMode = NotifyMode(rawValue: defaults.string(forKey: "notifyMode") ?? "") ?? .failuresOnly
         paused = defaults.bool(forKey: "paused")
+        useMD5 = defaults.bool(forKey: "useMD5")   // off unless switched on
     }
 
     /// One-time copy of settings from the earlier "ResolveBackup" build.
@@ -60,7 +63,8 @@ final class AppSettings: ObservableObject {
         return BackupConfig(
             source: URL(fileURLWithPath: sourcePath, isDirectory: true),
             destination: URL(fileURLWithPath: destinationPath, isDirectory: true),
-            keepCount: max(1, keepCount)
+            keepCount: max(1, keepCount),
+            useMD5: useMD5
         )
     }
 }
