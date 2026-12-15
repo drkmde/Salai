@@ -20,6 +20,9 @@ struct BackupMarker: Codable {
     var sourcePath: String
     var totalBytes: Int64
     var files: [FileEntry]
+    // Format 2 and later. Both are relative to the backup folder.
+    var libraryPath: String?   // the library folder, e.g. "My Library"
+    var contentPath: String?   // where the backed-up folder was copied, e.g. "My Library"
 }
 
 struct BackupInfo: Identifiable {
@@ -28,6 +31,12 @@ struct BackupInfo: Identifiable {
     var id: String { url.path }
     var name: String { url.lastPathComponent }
     var hasMD5: Bool { marker.files.contains { $0.md5 != nil } }
+
+    /// The copy of the backed-up folder. Format 1 backups are the copy itself.
+    var contentURL: URL {
+        if let path = marker.contentPath { return url.appendingPathComponent(path) }
+        return url
+    }
 }
 
 enum BackupOutcome {
@@ -130,8 +139,13 @@ final class BackupEngine {
 
         do {
             phase(.copying)
-            Log.write("Copying library to \(temp.lastPathComponent)")
-            try fm.copyItem(at: source, to: temp)
+            // Layout:  <backup>/<Library folder>/Resolve Projects/...
+            // The library folder sits inside the backup untouched, so it can be copied straight back.
+            let layout = Self.snapshotLayout(for: source)
+            let content = temp.appendingPathComponent(layout.contentPath)
+            Log.write("Copying library to \(temp.lastPathComponent)/\(layout.contentPath)")
+            try fm.createDirectory(at: content.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.copyItem(at: source, to: content)
 
             if resolveRunning() {
                 Log.write("Resolve opened during copy. Discarding partial copy.")
@@ -142,7 +156,7 @@ final class BackupEngine {
             // Verify: read every copied file back and compare hashes with the original.
             // SHA-256 always; MD5 as well when the option is on.
             phase(.verifying)
-            let copied = try scan(temp, previous: [:], md5: cfg.useMD5)
+            let copied = try scan(content, previous: [:], md5: cfg.useMD5)
             if !Self.sameContent(copied, entries) {
                 let recheck = try scan(source, previous: [:], md5: cfg.useMD5)
                 if !Self.sameContent(recheck, entries) { throw BackupError.libraryChangedDuringCopy }
@@ -152,11 +166,12 @@ final class BackupEngine {
 
             phase(.finishing)
             if cfg.useMD5 {
-                try Self.checksumFileText(entries).write(to: temp.appendingPathComponent(Self.checksumName),
+                try Self.checksumFileText(entries, prefix: layout.contentPath).write(to: temp.appendingPathComponent(Self.checksumName),
                                                           atomically: true, encoding: .utf8)
             }
-            let marker = BackupMarker(app: Self.markerAppID, formatVersion: 1, createdAt: now,
-                                      sourcePath: source.path, totalBytes: totalBytes, files: entries)
+            let marker = BackupMarker(app: Self.markerAppID, formatVersion: 2, createdAt: now,
+                                      sourcePath: source.path, totalBytes: totalBytes, files: entries,
+                                      libraryPath: layout.libraryPath, contentPath: layout.contentPath)
             try Self.encoder().encode(marker).write(to: temp.appendingPathComponent(Self.markerName), options: .atomic)
 
             // Rename into place. The cloud client only now sees a finished folder name.
@@ -198,7 +213,7 @@ final class BackupEngine {
     /// Catches anything that has changed or gone missing since (e.g. a sync problem).
     func verify(_ backup: BackupInfo) throws -> VerifyReport {
         let useMD5 = backup.hasMD5
-        let current = try scan(backup.url, previous: [:], md5: useMD5)
+        let current = try scan(backup.contentURL, previous: [:], md5: useMD5)
         var byPath: [String: FileEntry] = [:]
         for entry in current { byPath[entry.path] = entry }
 
@@ -236,6 +251,9 @@ final class BackupEngine {
             ? source.deletingLastPathComponent().lastPathComponent
             : source.lastPathComponent
         if libraryName.isEmpty || libraryName == "/" { libraryName = "Resolve Library" }
+        if let libraryPath = backup.marker.libraryPath {
+            libraryName = URL(fileURLWithPath: libraryPath).lastPathComponent
+        }
 
         var stamp = backup.name
         if stamp.hasSuffix(Self.latestSuffix) { stamp = String(stamp.dropLast(Self.latestSuffix.count)) }
@@ -250,7 +268,11 @@ final class BackupEngine {
 
         Log.write("Restoring \(backup.name) to \(target.path)")
         let copyRoot: URL
-        if backedUpProjectsFolderOnly {
+        if let libraryPath = backup.marker.libraryPath {
+            // Format 2: the library folder is already inside the backup, complete.
+            copyRoot = target
+            try fm.copyItem(at: backup.url.appendingPathComponent(libraryPath), to: target)
+        } else if backedUpProjectsFolderOnly {
             Log.write("This backup holds only the Resolve Projects folder. Wrapping it in a library folder.")
             try fm.createDirectory(at: target, withIntermediateDirectories: false)
             copyRoot = target.appendingPathComponent(LibraryShape.projectsFolder)
@@ -407,12 +429,23 @@ final class BackupEngine {
         return (shaHex, mdHex)
     }
 
+    /// Where the library goes inside a backup folder. If Salai was pointed at the
+    /// "Resolve Projects" folder itself, a library folder is added around it.
+    static func snapshotLayout(for source: URL) -> (libraryPath: String, contentPath: String) {
+        if source.lastPathComponent == LibraryShape.projectsFolder {
+            var parent = source.deletingLastPathComponent().lastPathComponent
+            if parent.isEmpty || parent == "/" { parent = "Resolve Library" }
+            return (parent, parent + "/" + LibraryShape.projectsFolder)
+        }
+        return (source.lastPathComponent, source.lastPathComponent)
+    }
+
     /// Standard md5sum format ("<hash>  <path>"), so it can be checked with other tools:
     ///   cd <backup folder> && md5sum -c checksums.md5
-    static func checksumFileText(_ entries: [FileEntry]) -> String {
+    static func checksumFileText(_ entries: [FileEntry], prefix: String) -> String {
         var text = ""
         for entry in entries {
-            if let m = entry.md5 { text += "\(m)  \(entry.path)\n" }
+            if let m = entry.md5 { text += "\(m)  \(prefix)/\(entry.path)\n" }
         }
         return text
     }

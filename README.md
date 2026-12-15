@@ -33,11 +33,28 @@ If it says it can't find `xcrun` or the SDK, run `sudo xcode-select -s /Applicat
 | App starts / login | Same check (catches anything missed) |
 | Back Up Now | Always makes a backup (unless Resolve is open) |
 
-Each backup:
-1. Copies into a hidden `.resolvebackup-inprogress-…` folder
-2. Checks every file against the original (SHA-256)
-3. Renames it to `2026-12-09_1430_LATEST` and removes `_LATEST` from the previous one
+Each backup looks like this:
+
+```
+2026-12-15_0833_LATEST/
+├── My Library/            ← your library folder, exactly as it was
+│   └── Resolve Projects/…
+├── checksums.md5          ← only if MD5 is switched on
+└── .resolvebackup.json    ← Salai's record (hidden)
+```
+
+How it's made:
+1. Copies the library into a hidden `.resolvebackup-inprogress-…` folder
+2. Checks every file against the original (SHA-256, plus MD5 if switched on)
+3. Renames it to `2026-12-15_0833_LATEST` and removes `_LATEST` from the previous one
 4. Deletes the oldest backups beyond your "keep" number
+
+You can restore without Salai: **copy** (don't move) the `My Library` folder out of
+the backup onto a local drive, then connect it in Resolve. Moving it out of the cloud
+folder would delete that backup from the cloud.
+
+(Backups made before v1.3 are the library folder itself, with no outer folder.
+Salai still restores and verifies those.)
 
 Only folders containing the app's `.resolvebackup.json` marker are ever deleted.
 Anything else you put in the backup folder is never touched.

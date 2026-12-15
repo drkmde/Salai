@@ -6,7 +6,7 @@ set -euo pipefail
 
 APP_NAME="Salai"
 BUNDLE_ID="com.local.salai"
-VERSION="1.2.1"
+VERSION="1.3"
 
 cd "$(dirname "$0")"
 ARCH="$(uname -m)"
