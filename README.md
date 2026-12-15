@@ -1,0 +1,71 @@
+# Salai
+
+A menu bar app that makes dated, complete backups of a local DaVinci Resolve
+project library into a cloud-synced folder. Backups only happen while Resolve is closed.
+
+## Build and install (one time)
+
+1. Open **Terminal** and go to this folder:
+   `cd ~/Downloads/Salai` (or wherever you unzipped it)
+2. Run: `./build.sh --install`
+3. Two overlapping squares appear in the menu bar and Settings opens.
+
+If it complains about the Xcode licence, run `sudo xcodebuild -license accept` once.
+If it says it can't find `xcrun` or the SDK, run `sudo xcode-select -s /Applications/Xcode.app`.
+
+## Setup
+
+- **DaVinci Resolve library**: your local library folder.
+  Keep it OUT of Dropbox / Google Drive / iCloud.
+- **Back up to**: a folder inside your cloud drive, e.g. `Dropbox/Resolve Backups`.
+  Use a dedicated folder for this.
+- Turn on **Open at login** (this works best when the app is in /Applications).
+
+## How it behaves
+
+| When | What happens |
+|---|---|
+| Resolve is open | Paused. Back Up Now is disabled. |
+| Resolve quits | About 30 s later: check → back up if anything changed |
+| App starts / login | Same check (catches anything missed) |
+| Back Up Now | Always makes a backup (unless Resolve is open) |
+
+Each backup:
+1. Copies into a hidden `.resolvebackup-inprogress-…` folder
+2. Checks every file against the original (SHA-256)
+3. Renames it to `2026-12-09_1430_LATEST` and removes `_LATEST` from the previous one
+4. Deletes the oldest backups beyond your "keep" number
+
+Only folders containing the app's `.resolvebackup.json` marker are ever deleted.
+Anything else you put in the backup folder is never touched.
+
+## Restore
+
+Menu → **Restore a Backup…** → pick one → choose a local folder.
+It copies the backup there as `<Library> (restored 2026-12-09_1430)`.
+Then in Resolve: Project Manager → add a project library → point it at that folder.
+
+Don't open a backup directly from the cloud folder in Resolve: Resolve would
+start editing it there.
+
+## Log
+
+Menu → **View Log**, or `~/Library/Logs/Salai.log`.
+
+## About the name
+
+Salai was Leonardo da Vinci's apprentice, known for copying his master's style.
+
+## Menu bar icon
+
+| Icon | Meaning |
+|---|---|
+| Two squares | Up to date / waiting |
+| Dashed squares | Backing up |
+| Greyed out | Paused (Resolve open, or paused by you) |
+| Squares + ! | Last backup failed, see the menu |
+| Squares + ? | Not set up |
+
+Note: internally the backups still use `.resolvebackup.json` markers (from the
+working name). Don't change `markerAppID` in `BackupEngine.swift`, or existing
+backups won't be recognised.
