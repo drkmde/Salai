@@ -67,3 +67,30 @@ enum PathCheck {
         return c.hasPrefix(p)
     }
 }
+
+/// Recognises the on-disk layout of a DaVinci Resolve project library:
+///   <Library folder>/Resolve Projects/Users/<user>/Projects/<project>/Project.db
+/// Resolve connects to the library folder: the one that CONTAINS "Resolve Projects".
+enum LibraryShape {
+    static let projectsFolder = "Resolve Projects"
+
+    enum Kind {
+        case library               // contains "Resolve Projects": correct
+        case projectsFolderItself  // is "Resolve Projects": one level too deep
+        case unknown               // exists, but doesn't look like a library
+        case missing
+    }
+
+    static func check(_ path: String) -> Kind {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return .missing }
+        let url = URL(fileURLWithPath: path)
+        if url.lastPathComponent == projectsFolder { return .projectsFolderItself }
+        isDir = false
+        if fm.fileExists(atPath: url.appendingPathComponent(projectsFolder).path, isDirectory: &isDir), isDir.boolValue {
+            return .library
+        }
+        return .unknown
+    }
+}

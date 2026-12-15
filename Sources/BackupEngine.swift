@@ -223,9 +223,20 @@ final class BackupEngine {
 
     // MARK: Restore
 
-    /// Copies a backup into `folder` as a new library folder. Never overwrites anything.
+    /// Copies a backup into `folder` as a new library folder that Resolve can connect to.
+    /// Never overwrites anything.
+    ///
+    /// If the backed-up folder was "Resolve Projects" itself (one level too deep), the copy is
+    /// wrapped in a new library folder, so the result is always:
+    ///   <Library> (restored <date>)/Resolve Projects/...
     func restore(_ backup: BackupInfo, into folder: URL) throws -> URL {
-        let libraryName = URL(fileURLWithPath: backup.marker.sourcePath).lastPathComponent
+        let source = URL(fileURLWithPath: backup.marker.sourcePath)
+        let backedUpProjectsFolderOnly = source.lastPathComponent == LibraryShape.projectsFolder
+        var libraryName = backedUpProjectsFolderOnly
+            ? source.deletingLastPathComponent().lastPathComponent
+            : source.lastPathComponent
+        if libraryName.isEmpty || libraryName == "/" { libraryName = "Resolve Library" }
+
         var stamp = backup.name
         if stamp.hasSuffix(Self.latestSuffix) { stamp = String(stamp.dropLast(Self.latestSuffix.count)) }
 
@@ -238,10 +249,30 @@ final class BackupEngine {
         }
 
         Log.write("Restoring \(backup.name) to \(target.path)")
-        try fm.copyItem(at: backup.url, to: target)
-        try? fm.removeItem(at: target.appendingPathComponent(Self.markerName))
-        try? fm.removeItem(at: target.appendingPathComponent(Self.checksumName))
-        Log.write("Restore finished")
+        let copyRoot: URL
+        if backedUpProjectsFolderOnly {
+            Log.write("This backup holds only the Resolve Projects folder. Wrapping it in a library folder.")
+            try fm.createDirectory(at: target, withIntermediateDirectories: false)
+            copyRoot = target.appendingPathComponent(LibraryShape.projectsFolder)
+            do {
+                try fm.copyItem(at: backup.url, to: copyRoot)
+            } catch {
+                try? fm.removeItem(at: target)
+                throw error
+            }
+        } else {
+            copyRoot = target
+            try fm.copyItem(at: backup.url, to: target)
+        }
+        try? fm.removeItem(at: copyRoot.appendingPathComponent(Self.markerName))
+        try? fm.removeItem(at: copyRoot.appendingPathComponent(Self.checksumName))
+
+        switch LibraryShape.check(target.path) {
+        case .library:
+            Log.write("Restore finished. Library layout OK (contains Resolve Projects).")
+        default:
+            Log.write("Restore finished, but the restored folder has no Resolve Projects folder inside. The backed-up folder may not have been a Resolve library.")
+        }
         return target
     }
 

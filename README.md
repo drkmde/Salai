@@ -15,7 +15,10 @@ If it says it can't find `xcrun` or the SDK, run `sudo xcode-select -s /Applicat
 
 ## Setup
 
-- **DaVinci Resolve library**: your local library folder.
+- **DaVinci Resolve library**: your local library folder: the one that *contains*
+  a `Resolve Projects` folder (not `Resolve Projects` itself). In Resolve:
+  Project Manager → right-click the library → Reveal in Finder.
+  Settings shows a ✓ when the folder looks right.
   Keep it OUT of Dropbox / Google Drive / iCloud.
 - **Back up to**: a folder inside your cloud drive, e.g. `Dropbox/Resolve Backups`.
   Use a dedicated folder for this.
@@ -62,7 +65,17 @@ To re-check a backup at any time: **Restore → pick a backup → Verify**.
 
 Menu → **Restore a Backup…** → pick one → choose a local folder.
 It copies the backup there as `<Library> (restored 2026-12-09_1430)`.
-Then in Resolve: Project Manager → add a project library → point it at that folder.
+It always comes out in the layout Resolve expects:
+
+```
+<Library> (restored 2026-12-09_1430)/      ← connect Resolve to this folder
+└── Resolve Projects/
+    └── Users/…/Projects/…
+```
+
+Then in Resolve: Project Manager → add/connect a project library → choose that folder.
+(Backups made while Salai was pointed at `Resolve Projects` itself are wrapped
+in a library folder automatically when restored.)
 
 Don't open a backup directly from the cloud folder in Resolve: Resolve would
 start editing it there.

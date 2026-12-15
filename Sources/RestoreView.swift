@@ -90,7 +90,11 @@ final class RestoreModel: ObservableObject {
                 self.busy = false
                 switch result {
                 case .success(let url):
-                    self.message = "Restored to: \(url.path)"
+                    if case .library = LibraryShape.check(url.path) {
+                        self.message = "Restored to: \(url.path)\n\nIn Resolve, connect a project library and choose the \"\(url.lastPathComponent)\" folder (the one containing Resolve Projects)."
+                    } else {
+                        self.message = "Restored to: \(url.path)\n\n⚠︎ It has no \"Resolve Projects\" folder inside, so Resolve may not recognise it. The backed-up folder may not have been a Resolve library."
+                    }
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 case .failure(let error):
                     self.message = "Restore failed: \(error.localizedDescription)"
@@ -142,7 +146,7 @@ struct RestoreView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("To use a restored library, open the Project Manager in DaVinci Resolve, add a project library, and point it at the restored folder.")
+            Text("To use a restored library: in DaVinci Resolve's Project Manager, add/connect a project library and choose the restored folder, the one that contains \"Resolve Projects\" (not \"Resolve Projects\" itself).")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

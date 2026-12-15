@@ -48,7 +48,7 @@ struct PanelView: View {
             switches
             footerButtons
             HStack {
-                Text("v1.2")
+                Text("v1.2.1")
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundColor(.white.opacity(0.3))
                 Spacer()
